@@ -7,6 +7,7 @@ from flask import Flask, request, jsonify
 from hyundai_kia_connect_api import VehicleManager
 
 app = Flask(__name__)
+app.logger.warning("Kia library version: %s", __import__("importlib.metadata", fromlist=["version"]).version("hyundai-kia-connect-api"))
 
 @app.route("/", methods=["GET"])
 

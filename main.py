@@ -2,13 +2,37 @@ import os
 
 import hmac
 
+import json
+
+import hashlib
+
+import base64
+import inspect
+from cryptography.fernet import Fernet
+
+from upstash_redis import Redis
+
 from flask import Flask, request, jsonify
 
 from hyundai_kia_connect_api import VehicleManager
+from hyundai_kia_connect_api.const import OTP_NOTIFY_TYPE
 
 app = Flask(__name__)
+redis_client = Redis(
+    url=os.environ["KV_REST_API_URL"],
+    token=os.environ["KV_REST_API_TOKEN"]
+)
+def session_cipher():
+    secret = os.environ["SESSION_ENCRYPTION_KEY"]
+    key = hashlib.sha256(secret.encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
 app.logger.warning("Kia library version: %s", __import__("importlib.metadata", fromlist=["version"]).version("hyundai-kia-connect-api"))
-
+for name in ("login", "send_otp", "verify_otp_and_complete_login", "check_and_refresh_token"):
+    method = getattr(VehicleManager, name, None)
+    app.logger.warning(
+        "%s: %s", name,
+        inspect.signature(method) if method else "Unavailable"
+    )
 @app.route("/", methods=["GET"])
 
 def health():

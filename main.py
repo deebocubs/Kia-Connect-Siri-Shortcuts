@@ -36,6 +36,7 @@ def save_secure(key, data, ttl):
     encrypted = session_cipher().encrypt(
         json.dumps(data).encode()
     ).decode()
+
     redis_client.set(key, encrypted, ex=ttl)
 
 
@@ -59,8 +60,8 @@ def authorized():
     )
 
 
-def make_manager(token=None):
-    return VehicleManager(
+def make_manager(token=None, device_id=None):
+    manager = VehicleManager(
         region=3,
         brand=1,
         username=os.environ["KIA_USERNAME"],
@@ -68,6 +69,14 @@ def make_manager(token=None):
         pin=os.environ["KIA_PIN"],
         token=token
     )
+
+    if device_id:
+        manager.api.device_id = device_id
+
+    elif token is not None and token.device_id:
+        manager.api.device_id = token.device_id
+
+    return manager
 
 
 def save_token(manager):
@@ -106,7 +115,7 @@ def log_safe_error(label, stage, error):
 def health():
     return jsonify({
         "status": "online",
-        "version": "2.1"
+        "version": "2.2"
     })
 
 
@@ -135,6 +144,8 @@ def auth_start():
             stage = "saving authentication token"
             save_token(manager)
 
+            redis_client.delete(OTP_KEY)
+
             return jsonify({
                 "status": "Authenticated"
             })
@@ -149,18 +160,29 @@ def auth_start():
                 "error": "Email verification unavailable"
             }), 409
 
+        stage = "capturing original device identity"
+
+        device_id = manager.api.device_id
+
+        if not isinstance(device_id, str) or not device_id:
+            raise RuntimeError("Missing device identity")
+
         stage = "requesting email verification code"
         manager.send_otp(OTP_NOTIFY_TYPE.EMAIL)
 
         stage = "saving pending authentication session"
+
         save_secure(
             OTP_KEY,
-            asdict(result),
+            {
+                "otp_request": asdict(manager.otp_request),
+                "device_id": device_id
+            },
             600
         )
 
         app.logger.info(
-            "Pending authentication session saved"
+            "Pending authentication session and device identity saved"
         )
 
         return jsonify({
@@ -190,10 +212,27 @@ def auth_verify():
     stage = "reading request"
 
     try:
-        body = request.get_json(silent=True) or {}
+        body = request.get_json(silent=True)
+
+        if not isinstance(body, dict):
+            return jsonify({
+                "error": "Invalid JSON request"
+            }), 400
+
         code = body.get("code", "")
 
-        if not isinstance(code, str) or not code.isdigit():
+        if not isinstance(code, str):
+            return jsonify({
+                "error": "Verification code must be text"
+            }), 400
+
+        code = code.strip()
+
+        if (
+            len(code) != 6
+            or not code.isascii()
+            or not code.isdigit()
+        ):
             return jsonify({
                 "error": "Invalid verification code"
             }), 400
@@ -207,6 +246,7 @@ def auth_verify():
             }), 409
 
         stage = "decrypting session"
+
         pending = json.loads(
             session_cipher().decrypt(encrypted.encode())
         )
@@ -216,24 +256,59 @@ def auth_verify():
             sorted(pending.keys())
         )
 
-        stage = "creating vehicle manager"
-        manager = make_manager()
+        stage = "validating pending session"
+
+        if (
+            not isinstance(pending.get("device_id"), str)
+            or not pending.get("device_id")
+            or not isinstance(pending.get("otp_request"), dict)
+        ):
+            return jsonify({
+                "error": "Outdated or invalid pending session",
+                "action": "Request a fresh verification code"
+            }), 409
+
+        stage = "restoring original device identity"
+
+        manager = make_manager(
+            device_id=pending["device_id"]
+        )
+
+        if manager.api.device_id != pending["device_id"]:
+            raise RuntimeError("Device identity restoration failed")
+
+        app.logger.info(
+            "Original device identity restored successfully"
+        )
 
         stage = "restoring OTP request"
-        manager.otp_request = OTPRequest(**pending)
+
+        manager.otp_request = OTPRequest(
+            **pending["otp_request"]
+        )
 
         app.logger.info(
             "OTP request reconstructed successfully"
         )
 
         stage = "verifying OTP with Kia"
+
         manager.verify_otp_and_complete_login(code)
 
         app.logger.info(
             "Kia OTP verification returned successfully"
         )
 
+        stage = "validating authentication token"
+
+        if manager.token is None:
+            raise RuntimeError("Kia returned no authentication token")
+
+        if not manager.token.access_token:
+            raise RuntimeError("Kia returned no access token")
+
         stage = "saving authentication token"
+
         save_token(manager)
 
         app.logger.info(
@@ -275,20 +350,25 @@ def lock_car():
             }), 409
 
         stage = "restoring vehicle manager"
+
         manager = make_manager(
             Token.from_dict(saved)
         )
 
         stage = "checking authentication token"
+
         manager.check_and_refresh_token()
 
         stage = "saving authentication token"
+
         save_token(manager)
 
         stage = "retrieving vehicle information"
+
         manager.update_all_vehicles_with_cached_state()
 
         stage = "selecting vehicle"
+
         vehicle_id = os.environ.get("VEHICLE_ID")
 
         if not vehicle_id:
@@ -305,7 +385,12 @@ def lock_car():
             }), 404
 
         stage = "submitting lock command"
+
         manager.lock(vehicle_id)
+
+        stage = "saving updated authentication token"
+
+        save_token(manager)
 
         return jsonify({
             "status": "Lock command submitted",

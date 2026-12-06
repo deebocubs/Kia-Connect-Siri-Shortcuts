@@ -27,6 +27,11 @@ def session_cipher():
     key = hashlib.sha256(secret.encode()).digest()
     return Fernet(base64.urlsafe_b64encode(key))
 app.logger.warning("Kia library version: %s", __import__("importlib.metadata", fromlist=["version"]).version("hyundai-kia-connect-api"))
+from hyundai_kia_connect_api.ApiImpl import Token, OTPRequest
+
+app.logger.warning("Token source:\n%s", inspect.getsource(Token))
+app.logger.warning("OTPRequest source:\n%s", inspect.getsource(OTPRequest))
+app.logger.warning("OTP options: %s", list(OTP_NOTIFY_TYPE))
 for name in ("__init__", "login", "send_otp",
              "verify_otp_and_complete_login",
              "check_and_refresh_token"):

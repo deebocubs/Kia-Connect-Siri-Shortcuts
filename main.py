@@ -27,6 +27,14 @@ def session_cipher():
     key = hashlib.sha256(secret.encode()).digest()
     return Fernet(base64.urlsafe_b64encode(key))
 app.logger.warning("Kia library version: %s", __import__("importlib.metadata", fromlist=["version"]).version("hyundai-kia-connect-api"))
+for name in ("__init__", "login", "send_otp",
+             "verify_otp_and_complete_login",
+             "check_and_refresh_token"):
+    app.logger.warning(
+        "%s source:\n%s",
+        name,
+        inspect.getsource(getattr(VehicleManager, name))
+    )
 app.logger.warning(
     "Manager methods: %s",
     [name for name in dir(VehicleManager)

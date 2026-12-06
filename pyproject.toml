@@ -12,6 +12,10 @@ dependencies = [
 
     "flask>=3.1.0",
 
-    "hyundai-kia-connect-api>=3.32.7"
+    "hyundai-kia-connect-api==5.2.1",
+
+    "upstash-redis>=1.4.0",
+
+    "cryptography>=44.0.0"
 
 ]

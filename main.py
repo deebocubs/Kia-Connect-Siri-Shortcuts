@@ -139,6 +139,8 @@ def auth_verify():
     if not authorized():
         return jsonify({"error": "Unauthorized"}), 403
 
+    stage = "reading request"
+
     try:
         body = request.get_json(silent=True) or {}
         code = body.get("code", "")
@@ -148,6 +150,7 @@ def auth_verify():
                 "error": "Invalid verification code"
             }), 400
 
+        stage = "loading pending session"
         encrypted = redis_client.getdel(OTP_KEY)
 
         if not encrypted:
@@ -155,15 +158,26 @@ def auth_verify():
                 "error": "No pending verification"
             }), 409
 
+        stage = "decrypting session"
         pending = json.loads(
             session_cipher().decrypt(encrypted.encode())
         )
 
+        app.logger.info(
+            "Pending session fields: %s",
+            sorted(pending.keys())
+        )
+
+        stage = "creating vehicle manager"
         manager = make_manager()
+
+        stage = "restoring OTP request"
         manager.otp_request = OTPRequest(**pending)
 
+        stage = "verifying OTP with Kia"
         manager.verify_otp_and_complete_login(code)
 
+        stage = "saving authentication token"
         save_token(manager)
 
         return jsonify({
@@ -173,12 +187,18 @@ def auth_verify():
 
     except Exception as e:
         app.logger.error(
-            "Verification error: %s",
+            "Verification failed at stage: %s; exception: %s",
+            stage,
             type(e).__name__
         )
+
         return jsonify({
-            "error": "Verification failed"
+            "error": "Verification failed",
+            "stage": stage,
+            "exception": type(e).__name__
         }), 502
+
+
 
 
 @app.route("/lock_car", methods=["POST"])

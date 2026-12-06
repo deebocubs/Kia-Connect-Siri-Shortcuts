@@ -1,10 +1,17 @@
 [project]
-name = "python-template"
+
+name = "kia-connect-siri-shortcuts"
+
 version = "0.1.0"
-description = ""
-authors = ["Your Name <you@example.com>"]
+
+description = "Kia Connect Automation"
+
 requires-python = ">=3.11"
+
 dependencies = [
+
     "flask>=3.1.0",
-    "hyundai-kia-connect-api>=3.32.7",
+
+    "hyundai-kia-connect-api>=3.32.7"
+
 ]

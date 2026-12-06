@@ -86,12 +86,8 @@ def lock_car():
 
         }), 202
 
-        except Exception as e:
-
+    except Exception as e:
         app.logger.error("Kia error type: %s", type(e).__name__)
-
         return jsonify({
-
             "error": "Kia request failed"
-
         }), 502

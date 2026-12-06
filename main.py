@@ -1,8 +1,10 @@
+
 import os
 import hmac
 import json
 import hashlib
 import base64
+import traceback
 
 from dataclasses import asdict
 from flask import Flask, request, jsonify
@@ -39,8 +41,10 @@ def save_secure(key, data, ttl):
 
 def load_secure(key):
     value = redis_client.get(key)
+
     if not value:
         return None
+
     return json.loads(
         session_cipher().decrypt(value.encode())
     )
@@ -49,6 +53,7 @@ def load_secure(key):
 def authorized():
     secret = os.environ.get("SECRET_KEY", "")
     supplied = request.headers.get("Authorization", "")
+
     return len(secret) >= 32 and hmac.compare_digest(
         supplied.encode(), secret.encode()
     )
@@ -68,6 +73,7 @@ def make_manager(token=None):
 def save_token(manager):
     if manager.token is None:
         raise RuntimeError("No authentication token")
+
     save_secure(
         TOKEN_KEY,
         manager.token.to_dict(),
@@ -75,11 +81,32 @@ def save_token(manager):
     )
 
 
+def log_safe_error(label, stage, error):
+    frames = [
+        {
+            "file": os.path.basename(frame.filename),
+            "function": frame.name,
+            "line": frame.lineno
+        }
+        for frame in traceback.extract_tb(
+            error.__traceback__
+        )
+    ]
+
+    app.logger.error(
+        "%s; stage: %s; exception: %s; location: %s",
+        label,
+        stage,
+        type(error).__name__,
+        json.dumps(frames)
+    )
+
+
 @app.route("/", methods=["GET"])
 def health():
     return jsonify({
         "status": "online",
-        "version": "2.0"
+        "version": "2.1"
     })
 
 
@@ -87,6 +114,8 @@ def health():
 def auth_start():
     if not authorized():
         return jsonify({"error": "Unauthorized"}), 403
+
+    stage = "checking rate limit"
 
     try:
         if not redis_client.set(
@@ -96,27 +125,42 @@ def auth_start():
                 "error": "Wait five minutes before retrying"
             }), 429
 
+        stage = "creating vehicle manager"
         manager = make_manager()
+
+        stage = "logging into Kia"
         result = manager.login()
 
         if result is True:
+            stage = "saving authentication token"
             save_token(manager)
-            return jsonify({"status": "Authenticated"})
+
+            return jsonify({
+                "status": "Authenticated"
+            })
 
         if not isinstance(result, OTPRequest):
-            return jsonify({"error": "Login failed"}), 502
+            return jsonify({
+                "error": "Login failed"
+            }), 502
 
         if not result.has_email:
             return jsonify({
                 "error": "Email verification unavailable"
             }), 409
 
+        stage = "requesting email verification code"
         manager.send_otp(OTP_NOTIFY_TYPE.EMAIL)
 
+        stage = "saving pending authentication session"
         save_secure(
             OTP_KEY,
             asdict(result),
             600
+        )
+
+        app.logger.info(
+            "Pending authentication session saved"
         )
 
         return jsonify({
@@ -125,12 +169,16 @@ def auth_start():
         })
 
     except Exception as e:
-        app.logger.error(
-            "Auth start error: %s",
-            type(e).__name__
+        log_safe_error(
+            "Authentication request failed",
+            stage,
+            e
         )
+
         return jsonify({
-            "error": "Authentication request failed"
+            "error": "Authentication request failed",
+            "stage": stage,
+            "exception": type(e).__name__
         }), 502
 
 
@@ -174,11 +222,23 @@ def auth_verify():
         stage = "restoring OTP request"
         manager.otp_request = OTPRequest(**pending)
 
+        app.logger.info(
+            "OTP request reconstructed successfully"
+        )
+
         stage = "verifying OTP with Kia"
         manager.verify_otp_and_complete_login(code)
 
+        app.logger.info(
+            "Kia OTP verification returned successfully"
+        )
+
         stage = "saving authentication token"
         save_token(manager)
+
+        app.logger.info(
+            "Authentication token saved successfully"
+        )
 
         return jsonify({
             "status": "Authenticated",
@@ -186,10 +246,10 @@ def auth_verify():
         })
 
     except Exception as e:
-        app.logger.error(
-            "Verification failed at stage: %s; exception: %s",
+        log_safe_error(
+            "Verification failed",
             stage,
-            type(e).__name__
+            e
         )
 
         return jsonify({
@@ -199,12 +259,12 @@ def auth_verify():
         }), 502
 
 
-
-
 @app.route("/lock_car", methods=["POST"])
 def lock_car():
     if not authorized():
         return jsonify({"error": "Unauthorized"}), 403
+
+    stage = "loading authentication token"
 
     try:
         saved = load_secure(TOKEN_KEY)
@@ -214,15 +274,21 @@ def lock_car():
                 "error": "Authentication required"
             }), 409
 
+        stage = "restoring vehicle manager"
         manager = make_manager(
             Token.from_dict(saved)
         )
 
+        stage = "checking authentication token"
         manager.check_and_refresh_token()
+
+        stage = "saving authentication token"
         save_token(manager)
 
+        stage = "retrieving vehicle information"
         manager.update_all_vehicles_with_cached_state()
 
+        stage = "selecting vehicle"
         vehicle_id = os.environ.get("VEHICLE_ID")
 
         if not vehicle_id:
@@ -238,6 +304,7 @@ def lock_car():
                 "error": "Vehicle not found"
             }), 404
 
+        stage = "submitting lock command"
         manager.lock(vehicle_id)
 
         return jsonify({
@@ -246,9 +313,10 @@ def lock_car():
         }), 202
 
     except Exception as e:
-        app.logger.error(
-            "Kia lock error: %s",
-            type(e).__name__
+        log_safe_error(
+            "Kia lock error",
+            stage,
+            e
         )
 
         if type(e).__name__ == "AuthenticationOTPRequired":
@@ -257,5 +325,7 @@ def lock_car():
             }), 409
 
         return jsonify({
-            "error": "Kia request failed"
+            "error": "Kia request failed",
+            "stage": stage,
+            "exception": type(e).__name__
         }), 502
